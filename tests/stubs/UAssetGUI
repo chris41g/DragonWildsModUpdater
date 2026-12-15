@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Test stand-in for UAssetGUI's CLI. Fake .uasset files already contain UAssetAPI JSON."""
+import json
+import pathlib
+import sys
+
+args = sys.argv[1:]
+cmd = args[0]
+if cmd == "tojson":
+    src, dst, ver, mapping = args[1:5]
+    assert ver == "VER_UE5_6", ver
+    data = json.loads(pathlib.Path(src).read_text())
+    need = data.get("_needs_mapping")
+    if need and need != mapping:
+        sys.exit(3)       # like UAssetGUI: wrong mappings -> exception, no output file
+    pathlib.Path(dst).write_text(json.dumps(data, indent=1))
+elif cmd == "fromjson":
+    src, dst, mapping = args[1:4]
+    data = json.loads(pathlib.Path(src).read_text())
+    if '"OldField"' in json.dumps(data):
+        print("Unhandled exception. System.FormatException: No valid property \"OldField\" in class SpellData", file=sys.stderr)
+        print("   at UAssetAPI.MainSerializer.GenerateUnversionedHeader(List`1& data, FName parentName, UAsset asset)", file=sys.stderr)
+        sys.exit(1)
+    data["_written_with"] = mapping
+    out = pathlib.Path(dst)
+    out.write_text(json.dumps(data))
+    out.with_suffix(".uexp").write_text("")
+else:
+    sys.exit(2)

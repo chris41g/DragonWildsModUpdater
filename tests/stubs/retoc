@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Test stand-in for retoc.
+
+A fake container (.utoc) is JSON: {"packages": {path: {"asset": <UAssetAPI JSON>, "name": optional}}}.
+Like real IoStore, a package's identity is its FPackageId = CityHash64 of its package name.
+"name" lets a test pack a package under a shortened path (as some real mods are); otherwise
+the name comes from the path with retoc's rules. to-zen derives names from file paths exactly
+like retoc does, so a package written under the wrong path gets the wrong ID.
+"""
+import hashlib
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from cityhash import package_id  # noqa: E402  (copied next to this stub by the tests)
+
+
+def package_name(path):
+    parts = [p for p in path.split("/") if p]
+    if len(parts) >= 3 and parts[1].lower() == "plugins":
+        for i in range(2, len(parts)):
+            if parts[i].lower() == "content":
+                return "/" + parts[i - 1] + "/" + "/".join(parts[i + 1:]) if i > 2 else None
+        return None
+    if len(parts) >= 3 and parts[1].lower() == "content":
+        return "/Game/" + "/".join(parts[2:])
+    return None
+
+
+def pid_of(path, entry):
+    name = entry.get("name") or package_name(path) or ("/__unmapped__/" + path)
+    return package_id(name)
+
+
+args = sys.argv[1:]
+cmd = args[0]
+
+
+def containers(src):
+    p = pathlib.Path(src)
+    files = sorted(p.glob("*.utoc")) if p.is_dir() else [p]
+    by_id = {}
+    for f in sorted(files, key=lambda f: (f.stem.endswith("_P"), f.stem)):   # _P containers win, like retoc
+        for path, entry in json.loads(f.read_text()).get("packages", {}).items():
+            by_id[pid_of(path, entry)] = (f.stem, path, entry)
+    return by_id
+
+
+if cmd == "list":
+    with_hash, with_pkg = "--hash" in args, "--package" in args
+    for pid, (cont, path, e) in containers(args[1]).items():
+        h = hashlib.sha1(json.dumps(e["asset"], sort_keys=True).encode()).hexdigest()
+        cols = [cont.ljust(30), "00ab"] + ([h] if with_hash else []) + ([str(pid).ljust(20)] if with_pkg else [])
+        cols += ["ExportBundleData".ljust(20), f"../../../{path}.uasset"]
+        print(" ".join(cols))
+elif cmd == "to-legacy":
+    src, out = pathlib.Path(args[1]), pathlib.Path(args[2])
+    filters = [args[i + 1] for i, a in enumerate(args) if a == "--filter"]
+    if src.is_dir() and not (src / "global.utoc").exists():
+        print('Error: FIoChunkId { chunk_type: ScriptObjects } not found in any containers', file=sys.stderr)
+        sys.exit(1)
+    for pid, (cont, path, e) in containers(src).items():
+        if filters and not any(f in path for f in filters):
+            continue
+        dest = out / (path + ".uasset")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(e["asset"]))
+        dest.with_suffix(".uexp").write_text("")
+elif cmd == "to-zen":
+    src, out = pathlib.Path(args[1]), pathlib.Path(args[2])
+    assert args[args.index("--version") + 1] == "UE5_6"
+    pk = {}
+    for f in src.rglob("*.uasset"):
+        rel = f.relative_to(src).as_posix()[:-7]
+        pk[rel] = {"asset": json.loads(f.read_text())}       # name comes from the path, like retoc
+    out.write_text(json.dumps({"packages": pk}))
+    out.with_suffix(".ucas").write_text("")
+    out.with_suffix(".pak").write_text("")
+else:
+    sys.exit(f"unknown command {cmd}")
